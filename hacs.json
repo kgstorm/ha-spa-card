@@ -4,7 +4,7 @@
   "filename": "spa-card.js",
   "render_readme": true,
   "country": [
-    "*"
+    "ALL"
   ],
   "homeassistant": "2024.1.0"
 }
