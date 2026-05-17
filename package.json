@@ -1,0 +1,10 @@
+{
+  "name": "ha-spa-card",
+  "version": "0.1.0",
+  "description": "Generic Home Assistant spa Lovelace card",
+  "type": "module",
+  "scripts": {
+    "check": "node -e \"const fs=require('fs'); JSON.parse(fs.readFileSync('hacs.json','utf8')); console.log('hacs.json valid')\""
+  },
+  "license": "MIT"
+}
