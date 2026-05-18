@@ -150,6 +150,31 @@ class HaSpaCard extends HTMLElement {
     if (setHotEl) setHotEl.style.display = showPresets ? 'flex' : 'none';
     if (setColdEl) setColdEl.style.display = showPresets ? 'flex' : 'none';
 
+    // Keep two-button as default; in one-button mode show only a single cycle button.
+    const mode = this.config.temp_control_mode === 'one_button' ? 'one_button' : 'two_button';
+    const direction = this.config.temp_cycle_direction === 'down' ? 'down' : 'up';
+    const tempUpEl = this.querySelector('#temp_up_btn');
+    const tempDownEl = this.querySelector('#temp_down_btn');
+    if (mode === 'one_button') {
+      if (tempUpEl) {
+        tempUpEl.style.display = direction === 'up' ? 'flex' : 'none';
+        tempUpEl.title = 'Temp Cycle';
+      }
+      if (tempDownEl) {
+        tempDownEl.style.display = direction === 'down' ? 'flex' : 'none';
+        tempDownEl.title = 'Temp Cycle';
+      }
+    } else {
+      if (tempUpEl) {
+        tempUpEl.style.display = 'flex';
+        tempUpEl.title = 'Temp Up';
+      }
+      if (tempDownEl) {
+        tempDownEl.style.display = 'flex';
+        tempDownEl.title = 'Temp Down';
+      }
+    }
+
     this._update();
   }
 
@@ -164,6 +189,10 @@ class HaSpaCard extends HTMLElement {
     if (cfg.preset_cold === undefined) cfg.preset_cold = 98;
     if (cfg.show_presets === undefined) cfg.show_presets = true;
     if (!cfg.temp_unit) cfg.temp_unit = 'F';
+    if (!cfg.temp_control_mode) cfg.temp_control_mode = 'two_button';
+    if (!cfg.temp_cycle_direction) cfg.temp_cycle_direction = 'up';
+    if (cfg.temp_min === undefined) cfg.temp_min = 80;
+    if (cfg.temp_max === undefined) cfg.temp_max = 104;
   }
 
   _update() {
@@ -234,14 +263,70 @@ class HaSpaCard extends HTMLElement {
     await this._hass.callService('button', 'press', { entity_id: entityId });
   }
 
+  _getTempLimits() {
+    let min = Number(this.config.temp_min);
+    let max = Number(this.config.temp_max);
+    if (!Number.isFinite(min)) min = 80;
+    if (!Number.isFinite(max)) max = 104;
+    min = Math.round(min);
+    max = Math.round(max);
+    if (max < min) {
+      const t = min;
+      min = max;
+      max = t;
+    }
+    return { min, max, span: max - min + 1 };
+  }
+
+  _clampInt(value, min, max) {
+    const n = Math.round(Number(value));
+    if (!Number.isFinite(n)) return min;
+    return Math.max(min, Math.min(max, n));
+  }
+
+  _getCycleButtonEntity() {
+    if (this.config.entity_button_temp_cycle) return this.config.entity_button_temp_cycle;
+    const direction = this.config.temp_cycle_direction === 'down' ? 'down' : 'up';
+    if (direction === 'down') return this.config.entity_button_temp_down || this.config.entity_button_temp_up;
+    return this.config.entity_button_temp_up || this.config.entity_button_temp_down;
+  }
+
   async _setToTarget(target) {
     if (this._busy) return;
     this._busy = true;
     this._update();
-    const maxAttempts = 6;
-    const pressDelay = 280;
-    const verifyDelay = 500;
     try {
+      const mode = this.config.temp_control_mode === 'one_button' ? 'one_button' : 'two_button';
+      if (mode === 'one_button') {
+        const { min, max, span } = this._getTempLimits();
+        const direction = this.config.temp_cycle_direction === 'down' ? 'down' : 'up';
+        const cycleEntity = this._getCycleButtonEntity();
+        const pressDelay = 280;
+        const verifyDelay = 500;
+        const maxAttempts = 4;
+        const targetInt = this._clampInt(target, min, max);
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          const cur = this._getNumericState(this.config.entity_temp_set);
+          if (cur === null) break;
+          const curInt = this._clampInt(cur, min, max);
+          if (curInt === targetInt) return;
+          const presses = direction === 'down'
+            ? ((curInt - targetInt + span) % span)
+            : ((targetInt - curInt + span) % span);
+          const total = Math.min(Math.max(presses, 0), span);
+          if (total === 0) return;
+          for (let i = 0; i < total; i++) {
+            try { await this._pressButton(cycleEntity); } catch (e) { console.warn('spa-card: cycle press failed', e); }
+            await this._sleep(pressDelay);
+          }
+          await this._sleep(verifyDelay);
+        }
+        return;
+      }
+
+      const maxAttempts = 6;
+      const pressDelay = 280;
+      const verifyDelay = 500;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         const cur = this._getNumericState(this.config.entity_temp_set);
         if (cur === null) break;
@@ -265,7 +350,9 @@ class HaSpaCard extends HTMLElement {
     if (this._busy) return;
     this._busy = true;
     this._update();
-    try { await this._pressButton(this.config.entity_button_temp_up); } catch (e) { console.warn(e); }
+    const mode = this.config.temp_control_mode === 'one_button' ? 'one_button' : 'two_button';
+    const entityId = mode === 'one_button' ? this._getCycleButtonEntity() : this.config.entity_button_temp_up;
+    try { await this._pressButton(entityId); } catch (e) { console.warn(e); }
     this._busy = false;
     this._update();
   }
@@ -274,7 +361,9 @@ class HaSpaCard extends HTMLElement {
     if (this._busy) return;
     this._busy = true;
     this._update();
-    try { await this._pressButton(this.config.entity_button_temp_down); } catch (e) { console.warn(e); }
+    const mode = this.config.temp_control_mode === 'one_button' ? 'one_button' : 'two_button';
+    const entityId = mode === 'one_button' ? this._getCycleButtonEntity() : this.config.entity_button_temp_down;
+    try { await this._pressButton(entityId); } catch (e) { console.warn(e); }
     this._busy = false;
     this._update();
   }
@@ -323,10 +412,16 @@ class HaSpaCard extends HTMLElement {
         }
 
         setConfig(config) {
+          const prevMode = this._config && this._config.temp_control_mode;
+          const nextMode = config && config.temp_control_mode;
           this._config = Object.assign({}, config || {});
           if (!this._inited) {
             this._render();
             this._inited = true;
+            return;
+          }
+          if ((prevMode || 'two_button') !== (nextMode || 'two_button')) {
+            this._render();
             return;
           }
           // update fields in-place without re-rendering (preserve caret/focus)
@@ -334,8 +429,9 @@ class HaSpaCard extends HTMLElement {
             'title', 'entity_temp_current', 'entity_temp_set',
             'entity_heater_status', 'entity_pump_status', 'entity_lights_status',
             'entity_button_temp_up', 'entity_button_temp_down',
-            'entity_button_pump', 'entity_button_lights',
-            'preset_hot', 'preset_cold', 'temp_unit'
+            'entity_button_temp_cycle', 'entity_button_pump', 'entity_button_lights',
+            'preset_hot', 'preset_cold', 'temp_unit',
+            'temp_cycle_direction', 'temp_min', 'temp_max'
           ];
           fields.forEach(key => {
             const el = this.querySelector(`#${key}`);
@@ -349,6 +445,9 @@ class HaSpaCard extends HTMLElement {
           this.innerHTML = '';
           const container = document.createElement('div');
           container.style.cssText = 'padding:8px;display:flex;flex-direction:column;gap:8px;';
+          const isOneButton = this._config.temp_control_mode === 'one_button';
+          const isDarkMode = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          const sectionBorderColor = isDarkMode ? 'rgba(255,255,255,0.16)' : 'rgba(0,0,0,0.12)';
 
           const entityListId = 'spa-card-entity-list';
           const entityIds = this._hass && this._hass.states ? Object.keys(this._hass.states).sort() : [];
@@ -382,6 +481,18 @@ class HaSpaCard extends HTMLElement {
             return wrapper;
           };
 
+          const makeSection = (title) => {
+            const section = document.createElement('div');
+            section.style.cssText = `margin-top:8px;padding-top:8px;border-top:1px solid ${sectionBorderColor};`;
+            const heading = document.createElement('div');
+            heading.textContent = title;
+            heading.style.cssText = 'font-size:12px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;color:var(--secondary-text-color);margin-bottom:8px;';
+            section.appendChild(heading);
+            return section;
+          };
+
+          // General
+          const displaySection = makeSection('Display');
           [
             ['Title (optional)', 'title'],
             ['Current temp entity (optional)', 'entity_temp_current', 'entity'],
@@ -389,22 +500,19 @@ class HaSpaCard extends HTMLElement {
             ['Heater status entity (optional)', 'entity_heater_status', 'entity'],
             ['Pump status entity (optional)', 'entity_pump_status', 'entity'],
             ['Lights status entity (optional)', 'entity_lights_status', 'entity'],
-            ['Temp up button entity (optional)', 'entity_button_temp_up', 'entity'],
-            ['Temp down button entity (optional)', 'entity_button_temp_down', 'entity'],
-            ['Pump button entity (optional)', 'entity_button_pump', 'entity'],
-            ['Lights button entity (optional)', 'entity_button_lights', 'entity'],
-            ['Preset hot temp', 'preset_hot', 'number'],
-            ['Preset cold temp', 'preset_cold', 'number'],
-          ].forEach(([lbl, id, type]) => container.appendChild(makeField(lbl, id, type)));
-          // Add unit selector
+          ].forEach(([lbl, id, type]) => displaySection.appendChild(makeField(lbl, id, type)));
+          container.appendChild(displaySection);
+
+          // Temperature controls
+          const tempSection = makeSection('Temperature Control');
           const unitRow = document.createElement('div');
           unitRow.style.display = 'flex';
           unitRow.style.alignItems = 'center';
           unitRow.style.gap = '10px';
-          const label = document.createElement('label');
-          label.textContent = 'Temperature unit';
-          label.style.fontSize = '13px';
-          unitRow.appendChild(label);
+          const unitLabel = document.createElement('label');
+          unitLabel.textContent = 'Temperature unit';
+          unitLabel.style.fontSize = '13px';
+          unitRow.appendChild(unitLabel);
           ['C','F'].forEach(unit => {
             const btn = document.createElement('button');
             btn.textContent = `°${unit}`;
@@ -418,7 +526,91 @@ class HaSpaCard extends HTMLElement {
             });
             unitRow.appendChild(btn);
           });
-          container.appendChild(unitRow);
+          tempSection.appendChild(unitRow);
+
+          // Number of temp buttons selector
+          const tempButtonsRow = document.createElement('div');
+          tempButtonsRow.style.display = 'flex';
+          tempButtonsRow.style.alignItems = 'center';
+          tempButtonsRow.style.gap = '10px';
+          const tempButtonsLabel = document.createElement('label');
+          tempButtonsLabel.textContent = 'Number of temp buttons';
+          tempButtonsLabel.style.fontSize = '13px';
+          tempButtonsRow.appendChild(tempButtonsLabel);
+          ['1', '2'].forEach(count => {
+            const btn = document.createElement('button');
+            btn.textContent = count;
+            btn.type = 'button';
+            btn.style.cssText = 'margin-left:4px;padding:2px 12px;border-radius:8px;border:1px solid #b0b0b0;background:#f7f7f7;font-size:15px;font-weight:700;cursor:pointer;';
+            const active = (count === '1' && isOneButton) || (count === '2' && !isOneButton);
+            if (active) {
+              btn.style.background = '#1976d2';
+              btn.style.color = '#fff';
+            }
+            btn.addEventListener('click', () => {
+              this._config.temp_control_mode = count === '1' ? 'one_button' : 'two_button';
+              this._render();
+              this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: this._config } }));
+            });
+            tempButtonsRow.appendChild(btn);
+          });
+          tempSection.appendChild(tempButtonsRow);
+
+          const tempHelp = document.createElement('div');
+          tempHelp.style.cssText = 'font-size:12px;color:var(--secondary-text-color);margin-top:-2px;';
+          tempHelp.textContent = isOneButton
+            ? 'One-button mode cycles setpoint by 1 and wraps at min/max limits.'
+            : 'Two-button mode uses separate entities for Temp Up and Temp Down.';
+          tempSection.appendChild(tempHelp);
+
+          // Temp button entities (conditional)
+          if (isOneButton) {
+            tempSection.appendChild(makeField('Temp cycle button entity (optional)', 'entity_button_temp_cycle', 'entity'));
+
+            const cycleDirectionRow = document.createElement('div');
+            cycleDirectionRow.style.display = 'flex';
+            cycleDirectionRow.style.alignItems = 'center';
+            cycleDirectionRow.style.gap = '10px';
+            const cycleDirectionLabel = document.createElement('label');
+            cycleDirectionLabel.textContent = 'Temp cycle direction';
+            cycleDirectionLabel.style.fontSize = '13px';
+            cycleDirectionRow.appendChild(cycleDirectionLabel);
+            ['up', 'down'].forEach(direction => {
+              const btn = document.createElement('button');
+              btn.textContent = direction;
+              btn.type = 'button';
+              btn.style.cssText = 'margin-left:4px;padding:2px 12px;border-radius:8px;border:1px solid #b0b0b0;background:#f7f7f7;font-size:15px;font-weight:700;cursor:pointer;';
+              if ((this._config.temp_cycle_direction || 'up') === direction) {
+                btn.style.background = '#1976d2';
+                btn.style.color = '#fff';
+              }
+              btn.addEventListener('click', () => {
+                this._config.temp_cycle_direction = direction;
+                this._render();
+                this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: this._config } }));
+              });
+              cycleDirectionRow.appendChild(btn);
+            });
+            tempSection.appendChild(cycleDirectionRow);
+            tempSection.appendChild(makeField('Temp minimum', 'temp_min', 'number'));
+            tempSection.appendChild(makeField('Temp maximum', 'temp_max', 'number'));
+          } else {
+            tempSection.appendChild(makeField('Temp up button entity (optional)', 'entity_button_temp_up', 'entity'));
+            tempSection.appendChild(makeField('Temp down button entity (optional)', 'entity_button_temp_down', 'entity'));
+          }
+          container.appendChild(tempSection);
+
+          // Other button entities
+          const actionsSection = makeSection('Actions');
+          actionsSection.appendChild(makeField('Pump button entity (optional)', 'entity_button_pump', 'entity'));
+          actionsSection.appendChild(makeField('Lights button entity (optional)', 'entity_button_lights', 'entity'));
+          container.appendChild(actionsSection);
+
+          // Preset targets
+          const presetsSection = makeSection('Presets');
+          presetsSection.appendChild(makeField('Preset hot temp', 'preset_hot', 'number'));
+          presetsSection.appendChild(makeField('Preset cold temp', 'preset_cold', 'number'));
+          container.appendChild(presetsSection);
 
           let timeout = null;
           const dispatch = () => {
@@ -426,15 +618,20 @@ class HaSpaCard extends HTMLElement {
             ['title', 'entity_temp_current', 'entity_temp_set',
              'entity_heater_status', 'entity_pump_status', 'entity_lights_status',
              'entity_button_temp_up', 'entity_button_temp_down',
-             'entity_button_pump', 'entity_button_lights'].forEach(key => {
+             'entity_button_temp_cycle', 'entity_button_pump', 'entity_button_lights',
+             'temp_cycle_direction'].forEach(key => {
               const val = (container.querySelector(`#${key}`) || {}).value;
               if (val && val.trim()) cfg[key] = val.trim();
             });
-            ['preset_hot', 'preset_cold'].forEach(key => {
+            ['preset_hot', 'preset_cold', 'temp_min', 'temp_max'].forEach(key => {
               const val = (container.querySelector(`#${key}`) || {}).value;
               if (val !== '') { const n = Number(val); if (Number.isFinite(n)) cfg[key] = n; }
             });
             if (this._config.temp_unit) cfg.temp_unit = this._config.temp_unit;
+            cfg.temp_control_mode = this._config.temp_control_mode === 'one_button' ? 'one_button' : 'two_button';
+            if (cfg.temp_control_mode === 'one_button') {
+              cfg.temp_cycle_direction = this._config.temp_cycle_direction === 'down' ? 'down' : 'up';
+            }
             this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: cfg } }));
           };
 
@@ -455,7 +652,17 @@ class HaSpaCard extends HTMLElement {
   }
 
   static getStubConfig() {
-    return { type: 'custom:spa-card', title: '', preset_hot: 103, preset_cold: 98, temp_unit: 'F' };
+    return {
+      type: 'custom:spa-card',
+      title: '',
+      preset_hot: 103,
+      preset_cold: 98,
+      temp_unit: 'F',
+      temp_control_mode: 'two_button',
+      temp_cycle_direction: 'up',
+      temp_min: 80,
+      temp_max: 104
+    };
   }
 }
 
